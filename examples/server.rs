@@ -1,9 +1,8 @@
-#[cfg(all(feature = "server", feature = "extras"))]
+#[cfg(all(feature = "server", feature = "server-serve"))]
 fn main() {
 	use mashrl::{
-		extras::serve_file,
-		http::{Body, Headers, Request, Response, ResponseCode},
-		server::{BoxedDynRead, open_http_server},
+		http::{Headers, Request, Response, ResponseCode},
+		server::{BoxedDynRead, open_http_server, serve::serve_file},
 	};
 	let port: u16 = 6767;
 
@@ -47,7 +46,7 @@ fn main() {
 	});
 }
 
-#[cfg(not(all(feature = "server", feature = "extras")))]
+#[cfg(not(all(feature = "server", feature = "server-serve")))]
 fn main() {
 	panic!("requires server and extras features")
 }

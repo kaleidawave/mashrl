@@ -1,83 +1,57 @@
-use crate::http;
+/// SSE is not part of the HTTP specification
+/// <https://html.spec.whatwg.org/multipage/server-sent-events.html>
+#[cfg(feature = "sse")]
+pub mod server_sent_events {
+	use std::io::{BufRead, BufReader, Lines, Read};
 
-pub type DynRead = Box<dyn std::io::Read + Send>;
-
-pub fn get(url: &str) -> std::io::Result<String> {
-	let url = if let Some(url) = url.strip_prefix("https://") { url } else { url };
-	let first = url.find('/').unwrap();
-	let (host, path) = url.split_at(first);
-	let headers = http::Headers::from_iter([
-		("Host", host),
-		("User-Agent", "mashrl"),
-		// ("Accept", "*/*"),
-		// ("Accept-Encoding", "deflate, gzip"),
-		// ("Accept-Language", "C, *;q=0.9"),
-		// ("Pragma", "no-cache"),
-		// ("Git-Protocol", "version=2"),
-	]);
-
-	let request = http::Request {
-		method: http::Method::GET,
-		path: path.into(),
-		headers,
-		body: std::io::empty(),
-	};
-
-	let response = super::make_request(request).unwrap();
-
-	std::io::read_to_string(response.body.get_reader(&response.headers))
-}
-
-#[cfg(all(feature = "extras", feature = "server"))]
-pub fn serve_file(path: &std::path::Path) -> http::Response<'static, DynRead> {
-	let mut headers = http::Headers::empty();
-
-	if let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) {
-		headers.append(
-			"Content-Type",
-			crate::server::mimetypes::get_mimetype_from_extension(extension),
-		);
+	#[derive(Default, Debug)]
+	pub struct ServerSentEvent {
+		/// given by the `event` field
+		pub name: Option<String>,
+		pub data: String,
+		pub id: Option<String>,
+		pub retry: Option<usize>,
 	}
 
-	headers.append("Connection", "close");
-	if let Ok(file) = std::fs::File::open(path) {
-		let size = file.metadata().unwrap().len();
-		headers.append("Content-Length", &size.to_string());
-		http::Response { code: http::ResponseCode::OK, headers, body: Box::new(file) }
-	} else {
-		http::Response {
-			code: http::ResponseCode::NOT_FOUND,
-			headers,
-			body: Box::new(std::io::empty()),
+	pub struct ServerSentEventReader<T>(Lines<BufReader<T>>);
+
+	impl<T: Read> ServerSentEventReader<T> {
+		pub fn new(input: T) -> Self {
+			Self(BufRead::lines(BufReader::new(input)))
 		}
 	}
-}
 
-#[cfg(all(feature = "extras", feature = "server"))]
-pub fn serve_file_dangerous_across_origin(
-	path: &std::path::Path,
-) -> http::Response<'static, DynRead> {
-	let mut headers = http::Headers::empty();
+	impl<T: Read> Iterator for ServerSentEventReader<T> {
+		type Item = ServerSentEvent;
 
-	if let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) {
-		headers.append(
-			"Content-Type",
-			crate::server::mimetypes::get_mimetype_from_extension(extension),
-		);
-	}
-
-	headers.append("Connection", "close");
-	headers.append("Access-Control-Allow-Origin", "*");
-
-	if let Ok(file) = std::fs::File::open(path) {
-		let size = file.metadata().unwrap().len();
-		headers.append("Content-Length", &size.to_string());
-		http::Response { code: http::ResponseCode::OK, headers, body: Box::new(file) }
-	} else {
-		http::Response {
-			code: http::ResponseCode::NOT_FOUND,
-			headers,
-			body: Box::new(std::io::empty()),
+		fn next(&mut self) -> Option<Self::Item> {
+			let mut cur = ServerSentEvent::default();
+			for line in self.0.by_ref() {
+				// TODO
+				let line = line.unwrap();
+				if line.is_empty() {
+					break;
+				}
+				if let Some((key, value)) = line.split_once(':') {
+					let value = value.strip_prefix(' ').unwrap_or(value);
+					match key {
+						"data" => {
+							cur.data = value.to_owned();
+						}
+						"event" => {
+							cur.name = Some(value.to_owned());
+						}
+						"id" => {
+							cur.id = Some(value.to_owned());
+						}
+						"retry" => {
+							cur.retry = Some(value.parse().unwrap());
+						}
+						_ => {}
+					}
+				}
+			}
+			Some(cur)
 		}
 	}
 }

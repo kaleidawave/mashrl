@@ -1,62 +1,57 @@
-use mashrl::{self, http};
+use mashrl::{http, make_get_request};
+
+// On httpbin.org, each client IP can make about 17 requests per second, and 2 per second to the
+// body-echo endpoints (/post, /put, /patch, /delete, /anything and the others that send your request body back).
 
 fn main() {
-	// let response = make_get_request("httpbin.org", "get", http::Headers::empty()).unwrap();
-
-	{
-		let headers = http::Headers::from_iter([
-			("Host", "github.com"),
-			// ("User-Agent", "git/2.52.0"),
-			// ("Accept", "*/*"),
-			// ("Accept-Encoding", "deflate, gzip"),
-			// ("Accept-Language", "C, *;q=0.9"),
-			// ("Pragma", "no-cache"),
-			// ("Git-Protocol", "version=2"),
-		]);
-
-		let request = http::Request {
-			method: http::Method::GET,
-			path: "/kaleidawave/depict.git/info/refs?service=git-upload-pack".into(),
-			headers,
-			body: std::io::empty(),
-		};
-
-		let response = mashrl::make_request(request).unwrap();
-
-		dbg!(response.code);
-		dbg!(&response.headers);
-
-		{
-			use std::io::Read;
-
-			let mut buf = String::new();
-			let mut body = response.body.get_reader(&response.headers); // .raw(); // .take(4);
-			let n = body.read_to_string(&mut buf).unwrap();
-
-			dbg!(n);
-			println!("{buf}");
+	let first = std::env::args().nth(1);
+	match first.as_deref().unwrap_or("get") {
+		"get" => {
+			let response = make_get_request("httpbin.org", "get", http::Headers::empty()).unwrap();
+			for (key, value) in &response.headers {
+				if key == "content-type" {
+					assert_eq!(value, "application/json");
+				}
+			}
+			let body =
+				std::io::read_to_string(response.body.get_reader(&response.headers)).unwrap();
+			assert!(body.contains("\"Host\": \"httpbin.org\""));
+			assert!(body.contains("\"method\": \"GET\""));
+			assert!(body.contains("\"url\": \"https://httpbin.org/get\""));
+			eprintln!("{body}");
 		}
+		#[cfg(feature = "decompress")]
+		"gzip" => {
+			let response = make_get_request("httpbin.org", "gzip", http::Headers::empty()).unwrap();
 
-		// dbg!(response.body);
+			eprintln!("Code {code}", code = response.code.0);
 
-		// dbg!(response.debug());
+			for (key, value) in &response.headers {
+				eprintln!("{key}: {value}");
+			}
+
+			let body =
+				std::io::read_to_string(response.body.get_reader(&response.headers)).unwrap();
+			eprintln!("{body}");
+		}
+		#[cfg(feature = "websockets")]
+		"sse" => {
+			sse();
+		}
+		command => {
+			panic!("unknown {command:?}")
+		}
 	}
-	// dbg!(&headers.0);
-	// let headers = http::Headers::empty();
-	// let response = make_get_request(
-	//     "github.com",
-	//     "kaleidawave/depict.git/info/refs?service=git-upload-pack",
-	//     headers,
-	// )
-	// .unwrap();
+}
 
-	// eprintln!("Code {code}", code = response.code.0);
+#[cfg(feature = "websockets")]
+fn sse() {
+	let response = make_get_request("echo.websocket.org", ".sse", http::Headers::empty()).unwrap();
+	let body = response.body.get_reader(&response.headers);
 
-	// for (key, value) in &response.headers {
-	//     eprintln!("{key}: {value}");
-	// }
+	let entries = mashrl::extras::server_sent_events::ServerSentEventReader::new(body);
 
-	// let mut content = String::new();
-	// response.body.read_to_string(&mut content).unwrap();
-	// eprintln!("{content}");
+	for entry in entries.take(10) {
+		eprintln!("{value}", value = entry.data);
+	}
 }

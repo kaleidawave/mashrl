@@ -12,7 +12,9 @@ repository = "https://github.com/kaleidawave/mashrl"
 [features]
 decompress = ["dep:flate2"]
 server = []
-extras = []
+server-serve = []
+# Server sent events
+sse = []
 websockets = []
 
 [dependencies]
