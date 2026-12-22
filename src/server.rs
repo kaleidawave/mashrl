@@ -1,5 +1,6 @@
-#[allow(non_snake_case)]
 pub mod mimetypes;
+#[cfg(feature = "server-serve")]
+pub mod serve;
 
 use super::http;
 
@@ -52,7 +53,7 @@ pub fn get_local_ip_config(port: u16) -> std::net::SocketAddrV4 {
 pub type Body<'a, S> = http::Body<std::io::Take<BufReader<&'a mut S>>>;
 
 // we could pass first_line so that the lifetime can use a borrowed value
-pub fn parse_request<'a, S>(stream: &'a mut S) -> http::Request<'a, Body<'a, S>>
+pub fn parse_request<'a, S>(stream: &'a mut S) -> Result<http::Request<'a, Body<'a, S>>, ()>
 where
 	S: Read + Send + 'a,
 {
@@ -89,11 +90,13 @@ where
 
 	// parse response
 	let Some((left, right)) = first_line.split_once(' ') else {
-		panic!("{first_line:?}");
+		eprintln!("{first_line:?}");
+		return Err(());
 	};
 	let method = left;
 	let Some((left, _protocol)) = right.split_once(' ') else {
-		panic!("{first_line:?}");
+		eprintln!("{first_line:?}");
+		return Err(());
 	};
 	let path = left;
 
@@ -132,12 +135,12 @@ where
 
 	let reader = std::io::Read::take(reader, content_length);
 
-	http::Request {
+	Ok(http::Request {
 		method: http::Method(Cow::Owned(method.to_owned())),
 		path: Cow::Owned(path.to_owned()),
 		headers: http::Headers::from_string(headers_buf),
 		body: http::Body::new(reader),
-	}
+	})
 }
 
 /// creates a (single threaded) HTTPS server
@@ -192,6 +195,7 @@ pub type TLS = native_tls::TlsStream<std::net::TcpStream>;
 pub type TCP = std::net::TcpStream;
 
 /// creates a (single threaded) HTTP server
+/// TODO unwraps here
 pub fn open_http_server<RB: std::io::Read>(
 	port: impl std::net::ToSocketAddrs,
 	mut callback: impl for<'a> FnMut(http::Request<'a, Body<'a, TCP>>) -> http::Response<'static, RB>,
@@ -199,11 +203,19 @@ pub fn open_http_server<RB: std::io::Read>(
 	let listener = TcpListener::bind(port).expect("could not open listener on port");
 
 	for mut stream in listener.incoming().flatten() {
-		let request = parse_request(&mut stream);
-		let mut response = callback(request);
+		let Ok(request) = parse_request(&mut stream) else {
+			use std::io::Write;
+			eprintln!("bad request");
 
+			write!(&mut stream, "HTTP/1.1 400 Bad Request\r\n").unwrap();
+			// TODO headers
+			stream.write_all(b"\r\n").unwrap();
+			stream.write_all(b"\r\n").unwrap();
+			continue;
+		};
+
+		let mut response = callback(request);
 		{
-			// TODO http2 and http3?
 			stream.write_all(b"HTTP/1.1 ").unwrap();
 			// TODO custom codes
 			let code = response.code.to_str();

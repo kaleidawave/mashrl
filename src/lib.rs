@@ -1,19 +1,34 @@
 #![doc = include_str!("../README.md")]
 #![warn(clippy::pedantic)]
 
-use native_tls::{TlsConnector, TlsStream};
-use std::io::Take;
-use std::net::TcpStream;
-
-pub mod http;
-
-#[cfg(feature = "extras")]
 pub mod extras;
+pub mod http;
 #[cfg(feature = "server")]
 pub mod server;
+pub mod source;
+#[cfg(feature = "websockets")]
+pub mod websockets;
+
+use native_tls::{TlsConnector, TlsStream};
+use std::io;
+use std::net::TcpStream;
+
+pub fn get(url: &str) -> io::Result<String> {
+	let url = if let Some(url) = url.strip_prefix("https://") { url } else { url };
+	let first = url.find('/').unwrap();
+	let (host, path) = url.split_at(first);
+	let headers = http::Headers::from_iter([("Host", host), ("User-Agent", "mashrl")]);
+
+	let request =
+		http::Request { method: http::Method::GET, path: path.into(), headers, body: io::empty() };
+
+	let response = make_request(request).unwrap();
+
+	io::read_to_string(response.body.get_reader(&response.headers))
+}
 
 /// Not the HTTP body (for some reason)
-fn write_method_path_and_headers<T: std::io::Read, S: std::io::Write>(
+fn write_method_path_and_headers<T: io::Read, S: io::Write>(
 	request: &http::Request<'_, T>,
 	mut stream: S,
 ) -> Result<S, Box<dyn std::error::Error>> {
@@ -24,7 +39,7 @@ fn write_method_path_and_headers<T: std::io::Read, S: std::io::Write>(
 	let base = format!("{method} /{path} HTTP/1.1\r\n");
 
 	stream.write_all(base.as_bytes())?;
-	debug_assert!(headers.is_valid(), "Invalid headers {headers:?}", headers = &headers.0);
+	debug_assert!(headers.is_valid(), "Invalid headers {headers:?}", headers = headers.0);
 	stream.write_all(headers.0.trim_end().as_bytes())?;
 	stream.write_all(b"\r\n")?;
 	stream.write_all(b"\r\n")?;
@@ -33,7 +48,7 @@ fn write_method_path_and_headers<T: std::io::Read, S: std::io::Write>(
 }
 
 /// Start the http request, sending [`http::Headers<'_>`]
-fn initiate_stream_tls<T: std::io::Read>(
+fn initiate_stream_tls<T: io::Read>(
 	request: &http::Request<'_, T>,
 ) -> Result<TlsStream<TcpStream>, Box<dyn std::error::Error>> {
 	let host = request.headers.get("host").unwrap();
@@ -54,7 +69,7 @@ fn initiate_stream_tls<T: std::io::Read>(
 	write_method_path_and_headers(request, tls_stream)
 }
 
-// fn initiate_stream_non_tls<T: std::io::Read>(
+// fn initiate_stream_non_tls<T: io::Read>(
 //     request: &http::Request<'_, T>,
 // ) -> Result<TcpStream, Box<dyn std::error::Error>> {
 //     let url = format!("{root}:80", root = request.root);
@@ -80,34 +95,34 @@ pub fn make_get_request(
 }
 
 // pub type Resp<S> = http::Response<'static, http::Body<Take<S>>>;
-pub type Resp<S> = http::Response<'static, http::Body<Take<std::io::BufReader<S>>>>;
+pub type Resp<S> = http::Response<'static, http::Body<io::Take<io::BufReader<S>>>>;
 
 /// TODO request like. `(&str, &str)` etc.
 /// # Errors
 ///
 /// returns an error if the returned http response is invalid
-pub fn make_request<T: std::io::Read + Send>(
+pub fn make_request<T: io::Read + Send>(
 	mut request: http::Request<'_, T>,
 ) -> Result<Resp<TlsStream<TcpStream>>, Box<dyn std::error::Error>> {
 	let mut stream = initiate_stream_tls(&request)?;
-	let _out = std::io::copy(&mut request.body, &mut stream)?;
+	let _out = io::copy(&mut request.body, &mut stream)?;
 	parse_http_response(stream)
 
 	// TODO monomorphism will 2x this...
 	// if let Ok(ref response) = response && response.code == http::ResponseCode::UPGRADE_REQUIRED {
 	//     // try non TLS
 	//     let mut stream = initiate_stream(&request)?;
-	//     let _out = std::io::copy(&mut request.content, &mut stream)?;
+	//     let _out = io::copy(&mut request.content, &mut stream)?;
 	//     parse_http_response(&mut stream)
 	// } else {
 	// response
 	// }
 }
 
-pub(crate) fn parse_http_response<B: std::io::Read>(
+pub(crate) fn parse_http_response<B: io::Read>(
 	stream: B,
 ) -> Result<Resp<B>, Box<dyn std::error::Error + 'static>> {
-	use std::io::{BufRead, BufReader};
+	use io::{BufRead, BufReader};
 
 	let mut reader = BufReader::new(stream);
 
@@ -158,7 +173,7 @@ pub(crate) fn parse_http_response<B: std::io::Read>(
 		}
 	}
 
-	let reader = std::io::Read::take(reader, content_length);
+	let reader = io::Read::take(reader, content_length);
 
 	let headers = http::Headers::from_string(headers_buf);
 	assert!(headers.is_valid());

@@ -332,6 +332,7 @@ impl ResponseCode {
 
 impl<B: std::io::Read> Response<'_, Body<B>> {
 	/// seperate method because it takes ownership of reading
+	#[cfg(debug_assertions)]
 	pub fn debug(self) -> impl std::fmt::Debug {
 		let body = {
 			use std::io::Read;
